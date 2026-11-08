@@ -5,7 +5,7 @@ Control **one specific person's Discord volume** from your Elgato Stream Deck �
 This is the **Discord side**. It pairs with the [Discord User Volume Stream Deck plugin](https://github.com/CaviarTheCatgirl/streamdeck-user-volume).
 
 ![Vencord](https://img.shields.io/badge/Vencord-userplugin-5865F2)
-![Version](https://img.shields.io/badge/version-1.0.0-green)
+![Version](https://img.shields.io/badge/version-1.1.0-green)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
 ![Keys showing a user's avatar with a volume ring](docs/keys.png)
@@ -20,6 +20,7 @@ This is the **Discord side**. It pairs with the [Discord User Volume Stream Deck
 - 🚀 **Respects your boost limit**: reads Vencord **VolumeBooster**'s multiplier live (multiplier 2 → 400 %)
 - 🎯 **Same numbers as Discord's slider**: uses Discord's own perceptual volume curve, so "135 %" here is "135 %" there
 - 👥 **Smart suggestions** in the Stream Deck settings: people in your call, people whose volume you changed, people you talk to most, recent DMs and friends
+- 🧹 **Clean up the "Volume already changed" list**: finds deleted and unknown accounts and resets people you don't talk to anymore back to 100 %
 - 🔒 **Locked to your Stream Deck**: the local API refuses web pages (no website can change your volumes or read who you talk to)
 - 💤 **Nothing running while disabled**: the local server only starts when the plugin is enabled
 
@@ -125,11 +126,15 @@ All endpoints are on `http://127.0.0.1:37321`.
 | `POST` | `/mute` | `{ userId, context, mode: "toggle" \| "on" \| "off" }` | `{ volume, max, muted }` |
 | `GET` | `/suggestions` | | `{ me, max, scale, users: [{ id, name, username, avatar, tags, volume, muted }] }` |
 | `GET` | `/user?id=<snowflake>` | | One user, fetched from Discord if not cached |
+| `GET` | `/adjusted` | | `{ entries: [{ id, name, username, avatar, status, friend, dm, inCall, contexts }], checking }` |
+| `POST` | `/forget` | `{ ids: [snowflake, …] }` | `{ ok, forgotten }` |
 
 - `context`: `default` (their voice) or `stream` (their Go Live audio).
 - `kind`: `key` (144 × 144 image) or `strip` (200 × 100 touch-strip image).
 - `delta` / `volume`: on the configured scale. Volumes are clamped to `0 … max`, and turning **up** never pulls a volume that's already above the limit down.
 - `detent`: a value (100) the volume stops at when crossing it. The response says `hitDetent: true`, and the Stream Deck plugin pauses there.
+- `/adjusted` lists everyone whose voice **or** Go Live volume / mute isn't the default. `status` is `ok`, `deleted` (the account was deleted), `unknown` (Discord doesn't know the ID) or `checking` (being looked up in the background, two at a time; ask again a moment later). `contexts` has `default` and / or `stream` with `{ volume, muted }`.
+- `/forget` sets voice and Go Live back to 100 % and unmutes, the same as moving Discord's slider back. That removes them from the list.
 - A `view` event is `{ id, state, image }`, where `image` is a PNG data URL. `reset` means Discord reloaded and the client should send its views again.
 
 ## Troubleshooting
@@ -192,6 +197,11 @@ GPL-3.0-or-later
 Part of the [Vencord](https://vencord.dev/) ecosystem.
 
 ## Changelog
+
+### v1.1.0
+- 🧹 New `/adjusted` and `/forget` endpoints for the Stream Deck plugin's **Clean up** list (needs Discord User Volume 1.2.0)
+- 🔍 Deleted and unknown accounts are detected in the background (two lookups at a time, so long lists never hit a rate limit)
+- 📺 "Volume already changed" now also includes people whose **Go Live** volume or mute you changed
 
 ### v1.0.0 (initial release)
 - ✨ Per-person volume and mute from Stream Deck keys and dials

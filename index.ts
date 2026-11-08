@@ -27,7 +27,7 @@ import { fromDisplay, type Scale, toDisplay } from "./volume";
 const Native = VencordNative.pluginHelpers.UserVolumeDeck as PluginNative<typeof import("./native")>;
 const SpeakingStore = findStoreLazy("SpeakingStore") as { isSpeaking?(userId: string, context?: string): boolean; addChangeListener(cb: () => void): void; removeChangeListener(cb: () => void): void; };
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const TAG = "[UserVolumeDeck]";
 const ID_RE = /^\d{15,22}$/;
 const CLIENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -134,6 +134,102 @@ function userInfo(id: string, user = lookupUser(id)) {
         username: user?.username ?? "",
         avatar: avatarUrl(user, 64)
     };
+}
+
+// ── people with a custom volume (the "Volume already changed" list) ────────
+
+/** Discord's default: amplitude 100 = unchanged, on every scale. */
+const DEFAULT_AMPLITUDE = 100;
+
+interface CtxEntry { volume: number; muted: boolean; }
+type Adjusted = Map<string, Partial<Record<Ctx, CtxEntry>>>;
+
+/** Everyone whose voice or Go Live volume / mute differs from the default. */
+function adjustedUsers(): Adjusted {
+    const out: Adjusted = new Map();
+    const me = UserStore.getCurrentUser()?.id;
+    for (const ctx of CONTEXTS) {
+        let s: any;
+        try {
+            s = MediaEngineStore.getSettings(ctx);
+        } catch {
+            continue;
+        }
+        const ids = new Set<string>();
+        for (const [id, v] of Object.entries(s?.localVolumes ?? {})) if (Math.abs(Number(v) - DEFAULT_AMPLITUDE) > 0.5) ids.add(id);
+        for (const [id, m] of Object.entries(s?.localMutes ?? {})) if (m) ids.add(id);
+        for (const id of ids) {
+            if (id === me || !ID_RE.test(id)) continue;
+            let e = out.get(id);
+            if (!e) out.set(id, e = {});
+            e[ctx] = { volume: Math.round(readVolume(id, ctx)), muted: isMuted(id, ctx) };
+        }
+    }
+    return out;
+}
+
+/** Deleted accounts keep resolving, but under a placeholder name. */
+function isDeletedAccount(user: any): boolean {
+    const name = String(user?.username ?? "");
+    return /^deleted_user_[0-9a-f]+$/i.test(name) || /^Deleted User( [0-9a-f]+)?$/i.test(name);
+}
+
+type AccountStatus = "ok" | "deleted" | "unknown" | "checking";
+
+/**
+ * Background account checks for the clean-up list. People who aren't cached are fetched
+ * from Discord two at a time with a short gap, so a long list never trips a rate limit.
+ * A user Discord answers 404 for is "unknown" (gone for good); other errors are retried later.
+ */
+const accountChecks = new Map<string, { status: Exclude<AccountStatus, "checking">; at: number; }>();
+const checkQueue: string[] = [];
+let checksRunning = 0;
+const CHECK_PARALLEL = 2;
+const CHECK_GAP_MS = 350;
+const CHECK_RETRY_MS = 60_000;
+
+function accountStatus(id: string): AccountStatus {
+    const cached = UserStore.getUser(id);
+    if (cached) return isDeletedAccount(cached) ? "deleted" : "ok";
+    const done = accountChecks.get(id);
+    if (done && (done.status !== "ok" || Date.now() - done.at < CHECK_RETRY_MS)) return done.status;
+    if (!checkQueue.includes(id) && !fetching.has(id)) {
+        checkQueue.push(id);
+        pumpChecks();
+    }
+    return "checking";
+}
+
+function pumpChecks() {
+    while (checksRunning < CHECK_PARALLEL && checkQueue.length) {
+        const id = checkQueue.shift()!;
+        checksRunning++;
+        fetching.add(id);
+        Promise.resolve(UserUtils.getUser(id))
+            .then(user => {
+                unknownUsers.delete(id);
+                accountChecks.set(id, { status: isDeletedAccount(user) ? "deleted" : "ok", at: Date.now() });
+            })
+            .catch((e: any) => {
+                const status = Number(e?.status ?? e?.httpStatus ?? 0);
+                const code = Number(e?.body?.code ?? 0);
+                if (status === 404 || code === 10013) {
+                    unknownUsers.set(id, Date.now());
+                    accountChecks.set(id, { status: "unknown", at: Date.now() });
+                } else {
+                    // Rate limit / network: try again on a later request.
+                    accountChecks.set(id, { status: "ok", at: Date.now() - CHECK_RETRY_MS });
+                }
+            })
+            .finally(() => {
+                fetching.delete(id);
+                setTimeout(() => {
+                    checksRunning--;
+                    pumpChecks();
+                }, CHECK_GAP_MS);
+                scheduleRefresh();
+            });
+    }
 }
 
 // ── avatars (as decoded images for the canvas) ──────────────────────────────
@@ -346,6 +442,54 @@ const api: Record<string, (args: any) => unknown> = {
         return result(id, ctx);
     },
 
+    /** Everyone with a custom volume, for the clean-up list in the Stream Deck settings. */
+    adjusted() {
+        const entries = [...adjustedUsers()].map(([id, contexts]) => {
+            const user = UserStore.getUser(id) ?? null;
+            const status = accountStatus(id);
+            let dm = false, friend = false;
+            try { dm = !!ChannelStore.getDMFromUserId(id); } catch { /* ignore */ }
+            try { friend = RelationshipStore.isFriend(id); } catch { /* ignore */ }
+            const vc = myVoiceChannel();
+            return {
+                ...userInfo(id, user),
+                name: status === "unknown" ? "Unknown user" : status === "deleted" ? "Deleted account" : nameOf(user, id),
+                status,
+                friend,
+                dm,
+                inCall: !!vc && !!VoiceStateStore.getVoiceStateForChannel(vc, id),
+                contexts
+            };
+        });
+        return { entries, checking: entries.filter(e => e.status === "checking").length };
+    },
+
+    /**
+     * Back to 100 % and unmuted, voice and Go Live: the same as moving Discord's slider back
+     * to 100 %, which is also what takes someone off the "Volume already changed" list.
+     */
+    forget({ ids }) {
+        if (!Array.isArray(ids)) throw new ApiError("ids must be an array");
+        const list = [...new Set(ids.map(String))].filter(id => ID_RE.test(id)).slice(0, 1000);
+        let changed = 0;
+        for (const id of list) {
+            let touched = false;
+            for (const ctx of CONTEXTS) {
+                if (Math.abs((MediaEngineStore.getLocalVolume(id, ctx) ?? DEFAULT_AMPLITUDE) - DEFAULT_AMPLITUDE) > 1e-6) {
+                    FluxDispatcher.dispatch({ type: "AUDIO_SET_LOCAL_VOLUME", context: ctx, userId: id, volume: DEFAULT_AMPLITUDE });
+                    touched = true;
+                }
+                if (isMuted(id, ctx)) {
+                    toggleMute(id, ctx);
+                    touched = true;
+                }
+            }
+            if (touched) changed++;
+        }
+        scheduleRefresh(true);
+        return { ok: true, forgotten: changed };
+    },
+
     async user({ id }) {
         const uid = needUser(id);
         let user = UserStore.getUser(uid);
@@ -377,12 +521,8 @@ const api: Record<string, (args: any) => unknown> = {
         const vc = myVoiceChannel();
         if (vc) for (const id of Object.keys(VoiceStateStore.getVoiceStatesForChannel(vc) ?? {})) add(id, "call");
 
-        // 2. People whose volume you already changed
-        try {
-            const s: any = MediaEngineStore.getSettings("default");
-            for (const [id, v] of Object.entries(s?.localVolumes ?? {})) if (Math.abs(Number(v) - 100) > 0.5) add(id, "adjusted");
-            for (const [id, m] of Object.entries(s?.localMutes ?? {})) if (m) add(id, "adjusted");
-        } catch { /* ignore */ }
+        // 2. People whose volume you already changed (voice or Go Live)
+        for (const id of adjustedUsers().keys()) add(id, "adjusted");
 
         // 3. People Discord thinks you talk to most
         try {

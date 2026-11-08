@@ -17,6 +17,8 @@
 //   POST /mute     { userId, context, mode: "toggle" | "on" | "off" }
 //   GET  /suggestions               people to offer in the settings panel
 //   GET  /user?id=<snowflake>       resolve one user
+//   GET  /adjusted                  everyone with a custom volume (+ account checks)
+//   POST /forget   { ids }          back to 100 % and unmuted (voice + Go Live)
 //
 // Every call except /health and /events is forwarded to the renderer
 // (window.__UserVolumeDeck.call), which owns all Discord state.
@@ -30,7 +32,7 @@ import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 
 const NAME = "UserVolumeDeck";
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const MAX_BODY = 64 * 1024;
 const CLIENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMAGE_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
@@ -130,6 +132,8 @@ const ROUTES: Record<string, { method: "GET" | "POST"; call: string; }> = {
     "/mute": { method: "POST", call: "mute" },
     "/suggestions": { method: "GET", call: "suggestions" },
     "/user": { method: "GET", call: "user" },
+    "/adjusted": { method: "GET", call: "adjusted" },
+    "/forget": { method: "POST", call: "forget" },
     "/status": { method: "GET", call: "status" }
 };
 
