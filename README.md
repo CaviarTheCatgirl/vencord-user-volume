@@ -5,7 +5,7 @@ Control **one specific person's Discord volume** from your Elgato Stream Deck �
 This is the **Discord side**. It pairs with the [Discord User Volume Stream Deck plugin](https://github.com/CaviarTheCatgirl/streamdeck-user-volume).
 
 ![Vencord](https://img.shields.io/badge/Vencord-userplugin-5865F2)
-![Version](https://img.shields.io/badge/version-1.1.0-green)
+![Version](https://img.shields.io/badge/version-1.2.0-green)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
 ![Keys showing a user's avatar with a volume ring](docs/keys.png)
@@ -23,6 +23,10 @@ This is the **Discord side**. It pairs with the [Discord User Volume Stream Deck
 - 🧹 **Clean up the "Volume already changed" list**: finds deleted and unknown accounts and resets people you don't talk to anymore back to 100 %
 - 🔒 **Locked to your Stream Deck**: the local API refuses web pages (no website can change your volumes or read who you talk to)
 - 💤 **Nothing running while disabled**: the local server only starts when the plugin is enabled
+
+## Several people on one button (1.2.0)
+
+Give a button more than one person, for example the music bot of each server you use. The button shows and controls **whoever of them is in your current voice call**. If several are, the one higher in the list wins. Outside a call it stays on the one it showed last. In the Stream Deck settings use **+ Add person**, ▲ to change the order and ✕ to remove. This needs UserVolumeDeck **1.2.0** in Discord and the Stream Deck plugin **1.3.0**. With an older Discord side, only the first person is used.
 
 ## How it looks
 

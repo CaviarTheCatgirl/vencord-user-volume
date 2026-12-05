@@ -27,11 +27,13 @@ import { fromDisplay, type Scale, toDisplay } from "./volume";
 const Native = VencordNative.pluginHelpers.UserVolumeDeck as PluginNative<typeof import("./native")>;
 const SpeakingStore = findStoreLazy("SpeakingStore") as { isSpeaking?(userId: string, context?: string): boolean; addChangeListener(cb: () => void): void; removeChangeListener(cb: () => void): void; };
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const TAG = "[UserVolumeDeck]";
 const ID_RE = /^\d{15,22}$/;
 const CLIENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_VIEWS = 128;
+/** People on one button (1.2.0: the button follows whichever of them is in your call). */
+const MAX_PEOPLE = 8;
 
 type Ctx = "default" | "stream";
 const CONTEXTS: Ctx[] = ["default", "stream"];
@@ -266,12 +268,51 @@ function avatarImage(url: string | null): { img: HTMLImageElement | null; key: s
 
 // ── views: what each Stream Deck client shows ───────────────────────────────
 
-interface ViewSpec { id: string; userId: string; context: Ctx; kind: "key" | "strip"; look: LookOptions; }
+/** `userIds`: the people on this button, in priority order (1 = a normal single-person button). */
+interface ViewSpec { id: string; userIds: string[]; context: Ctx; kind: "key" | "strip"; look: LookOptions; }
 interface LiveView { spec: ViewSpec; sig: string; }
 const clients = new Map<string, Map<string, LiveView>>();
 
 function myVoiceChannel(): string | null {
     return SelectedChannelStore.getVoiceChannelId() ?? null;
+}
+
+// ── several people on one button (1.2.0) ────────────────────────────────────
+// "Bot A in server A, bot B in server B, and I'm only ever in one": the button shows and controls
+// whichever of its people is in your current voice call (the first listed if several are). Out of
+// a call it stays on the one it showed last (sticky, so it doesn't jump around while you hop
+// between channels), else the first listed. Volume keys / dials always act on the person shown.
+
+/** Last person shown for a given list of people (key = the list itself). */
+const lastActive = new Map<string, string>();
+
+function pickUser(ids: string[]): string {
+    if (ids.length === 1) return ids[0];
+    const key = ids.join(",");
+    const vc = myVoiceChannel();
+    if (vc) {
+        for (const id of ids) {
+            if (VoiceStateStore.getVoiceStateForChannel(vc, id)) {
+                lastActive.set(key, id);
+                if (lastActive.size > 256) lastActive.delete(lastActive.keys().next().value!);
+                return id;
+            }
+        }
+    }
+    const last = lastActive.get(key);
+    return last && ids.includes(last) ? last : ids[0];
+}
+
+function cleanIds(list: unknown, single: unknown): string[] {
+    const raw = Array.isArray(list) && list.length ? list : [single];
+    return [...new Set(raw.map(String))].filter(id => ID_RE.test(id)).slice(0, MAX_PEOPLE);
+}
+
+/** The person a command is for: from `userIds` (1.2.0 Stream Deck plugin) or the single `userId`. */
+function targetUser(args: { userId?: unknown; userIds?: unknown; }): string {
+    const ids = cleanIds(args.userIds, args.userId);
+    if (!ids.length) throw new ApiError("Invalid user id");
+    return pickUser(ids);
 }
 
 function stateOf(userId: string, context: Ctx): ViewState {
@@ -316,12 +357,13 @@ function refresh() {
     for (const [client, views] of clients) {
         for (const view of views.values()) {
             const { spec } = view;
-            const k = `${spec.userId}:${spec.context}`;
+            const userId = pickUser(spec.userIds);
+            const k = `${userId}:${spec.context}`;
             let s = states.get(k);
-            if (!s) states.set(k, s = stateOf(spec.userId, spec.context));
-            const av = avatarImage(avatarUrl(UserStore.getUser(spec.userId), 128));
+            if (!s) states.set(k, s = stateOf(userId, spec.context));
+            const av = avatarImage(avatarUrl(UserStore.getUser(userId), 128));
             const sig = JSON.stringify([
-                spec.kind, spec.look.showName ?? false, av.key,
+                spec.kind, spec.look.showName ?? false, av.key, userId,
                 s.name, Math.round(s.volume * 10), s.max, s.muted, s.speaking, s.inCall, s.known
             ]);
             if (!force && sig === view.sig) continue;
@@ -332,7 +374,11 @@ function refresh() {
             } catch (e) {
                 console.error(TAG, "render failed", e);
             }
-            const payload = JSON.stringify({ id: spec.id, state: { ...s, volume: Math.round(s.volume * 10) / 10 }, image });
+            const payload = JSON.stringify({
+                id: spec.id,
+                state: { ...s, volume: Math.round(s.volume * 10) / 10, people: spec.userIds.length, index: spec.userIds.indexOf(userId) },
+                image
+            });
             Native.push(client, "view", payload).catch(() => { });
         }
     }
@@ -369,7 +415,7 @@ const api: Record<string, (args: any) => unknown> = {
     },
 
     status() {
-        return { name: "UserVolumeDeck", version: VERSION, max: maxVolume(), scale: scale(), me: UserStore.getCurrentUser()?.id ?? null, voiceChannel: myVoiceChannel() };
+        return { name: "UserVolumeDeck", version: VERSION, features: ["multiPerson"], max: maxVolume(), scale: scale(), me: UserStore.getCurrentUser()?.id ?? null, voiceChannel: myVoiceChannel() };
     },
 
     dropClient({ client }) {
@@ -386,10 +432,11 @@ const api: Record<string, (args: any) => unknown> = {
         for (const raw of views.slice(0, MAX_VIEWS)) {
             if (!raw || typeof raw !== "object") continue;
             const id = String(raw.id ?? "");
-            if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !ID_RE.test(String(raw.userId ?? ""))) continue;
+            const userIds = cleanIds(raw.userIds, raw.userId);
+            if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !userIds.length) continue;
             const spec: ViewSpec = {
                 id,
-                userId: String(raw.userId),
+                userIds,
                 context: needContext(raw.context),
                 kind: raw.kind === "strip" ? "strip" : "key",
                 look: { showName: !!raw.look?.showName }
@@ -404,8 +451,8 @@ const api: Record<string, (args: any) => unknown> = {
         return { ok: true, views: next.size };
     },
 
-    adjust({ userId, context, delta, detent }) {
-        const id = needUser(userId);
+    adjust({ userId, userIds, context, delta, detent }) {
+        const id = targetUser({ userId, userIds });
         const ctx = needContext(context);
         const d = needNumber(delta, -1000, 1000);
         const max = maxVolume();
@@ -426,15 +473,15 @@ const api: Record<string, (args: any) => unknown> = {
         return result(id, ctx, { hitDetent, atLimit: d > 0 ? next >= max : next <= 0 });
     },
 
-    set({ userId, context, volume }) {
-        const id = needUser(userId);
+    set({ userId, userIds, context, volume }) {
+        const id = targetUser({ userId, userIds });
         const ctx = needContext(context);
         writeVolume(id, ctx, needNumber(volume, 0, maxVolume()));
         return result(id, ctx);
     },
 
-    mute({ userId, context, mode }) {
-        const id = needUser(userId);
+    mute({ userId, userIds, context, mode }) {
+        const id = targetUser({ userId, userIds });
         const ctx = needContext(context);
         const muted = isMuted(id, ctx);
         const want = mode === "on" ? true : mode === "off" ? false : !muted;

@@ -12,7 +12,7 @@
 //   GET  /health                    { ok, name, version, renderer }
 //   GET  /events?client=<id>        Server-Sent Events: "hello", "view", "status"
 //   POST /views    { client, views } which users/looks this client shows
-//   POST /adjust   { userId, context, delta, detent? }
+//   POST /adjust   { userId, userIds?, context, delta, detent? }   (userIds: 1.2.0, several people)
 //   POST /set      { userId, context, volume }
 //   POST /mute     { userId, context, mode: "toggle" | "on" | "off" }
 //   GET  /suggestions               people to offer in the settings panel
@@ -32,7 +32,7 @@ import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 
 const NAME = "UserVolumeDeck";
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const MAX_BODY = 64 * 1024;
 const CLIENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMAGE_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
